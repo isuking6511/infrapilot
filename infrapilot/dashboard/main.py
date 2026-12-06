@@ -248,12 +248,11 @@ SYMBOL_RE = re.compile(r"^[A-Z0-9]{1,15}/[A-Z]{2,10}$")
 
 
 def _client_ip(request: Request) -> str:
-    """요청자 IP. k3s/web.yaml의 Service가 externalTrafficPolicy: Local이라 kube-proxy가
-    출발지 IP를 SNAT하지 않는다 → request.client.host가 실제 사용자 IP.
-    (Cluster 정책이면 모든 요청이 노드 IP로 보여서 '전원이 같은 사람'이 되고, 1인 1표와
-    rate limit이 전체 사용자 단위로 걸리는 버그가 생긴다.)
-    X-Forwarded-For는 일부러 안 읽는다 — 앞단 프록시가 없는 구성에서 그 헤더는 클라이언트가
-    마음대로 위조할 수 있는 값이라서. Ingress/LB를 앞에 두면 그때 신뢰 프록시 기준으로 읽는다."""
+
+    addr = request.headers.get("cloudfront-viewer-address")
+    if addr:
+        ip, _, _port = addr.rpartition(":")   
+        return ip or addr
     return request.client.host if request.client else "unknown"
 
 
