@@ -3,12 +3,14 @@ kind: Kustomization
 
 # 배포 파티
 resources:
-  - redis.yaml
-  - web.yaml
-  - scanner-job.yaml
-  - ingress.yaml
+- redis.yaml
+- web.yaml
+- scanner-job.yaml
+- ingress.yaml
   
 
 # image
 images:
-  - name: infrapilot-web
+- name: infrapilot-web
+  newName: 477537078211.dkr.ecr.ap-northeast-2.amazonaws.com/infrapilot-web
+  newTag: a3b25df11d3964dd984240e0faff273d073e79c3
