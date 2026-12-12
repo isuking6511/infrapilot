@@ -3,6 +3,9 @@
 Redis는 fakeredis(메모리), RDS는 repository 함수를 가짜로 바꿔 끼운다.
 검증 대상: 응답 스키마, 입력 검증(injection 차단), rate limit, 장애 격리(Redis/DB 다운 시 503), /metrics.
 """
+
+from starlette.requests import Request
+from infrapilot.dashboard.main import _client_ip
 import json
 
 import fakeredis
@@ -165,3 +168,25 @@ def test_iso_utc():
     kst = timezone(timedelta(hours=9))
     assert repository._iso_utc(datetime(2026, 10, 3, 9, 0, tzinfo=kst)) == "2026-10-03T00:00:00Z"
     assert repository._iso_utc(datetime(2026, 10, 3, 0, 0)) == "2026-10-03T00:00:00Z"
+    
+
+
+def _req(headers, client=("10.42.0.5", 1234)):
+    scope = {
+        "type": "http",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": client,
+    }
+    return Request(scope)
+
+
+def test_client_ip_from_cloudfront_ipv4():
+    assert _client_ip(_req({"CloudFront-Viewer-Address": "203.0.113.7:51234"})) == "203.0.113.7"
+
+
+def test_client_ip_from_cloudfront_ipv6():
+    assert _client_ip(_req({"CloudFront-Viewer-Address": "2001:db8::1:443"})) == "2001:db8::1"
+
+
+def test_client_ip_fallback_without_header():
+    assert _client_ip(_req({})) == "10.42.0.5"
