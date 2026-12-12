@@ -5,6 +5,12 @@
 내 차트 분석 기법을 코드로 수식화해 업비트 KRW 종목 중 추천 종목을 올리는 서비스입니다.
 목적은 앱보다 **직접 설계한 클라우드 인프라를 운영하는 것**에 있습니다.
 
+## 한눈에
+
+- 1인 구축·운영 (2026.04~)
+- 단일 노드 장애 약 15분 내 복구, 재발 0건
+- GitOps selfHeal 약 4초
+
 ---
 
 ## 아키텍처
@@ -43,7 +49,7 @@ flowchart LR
 | 클러스터 | K3s 단일 노드, Traefik(Ingress), ArgoCD |
 | 앱 | `web`(FastAPI), `scanner`(CronJob, 15분마다 업비트 수집·분석 → Redis) |
 | 데이터 | Redis: 랭킹·캔들(재생성 가능) / RDS PostgreSQL: 투표·댓글(재생성 불가), 프라이빗 서브넷 |
-| 관측 | 클러스터 밖 모니터링 노드에 VictoriaMetrics·Loki·Grafana, 노드에서는 Alloy가 전송 |
+| 관측 | 클러스터 밖 모니터링 노드에 VictoriaMetrics·Loki·Grafana, 노드에서는 Alloy가 전송. Grafana 알림 → Discord |
 | 접근 | SSM Session Manager (IAM 인증) |
 
 ## 배포 흐름 (GitOps)
@@ -62,6 +68,16 @@ PR → CI(test · terraform · ansible · manifests · docker) → main merge
 | `ansible` | `--syntax-check` |
 | `manifests` | kubeconform `-strict` (개별 파일 + kustomize build 결과) |
 | `docker` | `Dockerfile.web` 빌드 |
+
+## 운영 중 해결한 문제
+
+| 증상 | 원인 | 해결 | 코드 위치 |
+|---|---|---|---|
+| Discord 노드 메모리 알림 후 사이트·SSM 세션 무응답 (2026-11-28), 재부팅으로 약 15분 내 복구 | 메모리 부족에 따른 swap 스래싱 (`free`, `vmstat`, journal, `kubectl top`으로 확인) | swap은 유지(끄면 scanner 실행 구간 OOM 위험), 사용 주체 분리: system.slice `MemorySwapMax=0` + kubelet `LimitedSwap` | `infra/ansible/roles/k3s-install` |
+| 메트릭 0건 | Alloy가 kubelet을 직접 스크레이프하는데 `nodes/metrics` 권한이 없어 403 | ClusterRole·Binding 추가 | `alloy/rbac.yaml` |
+| web CrashLoop | Service 링크가 주입한 `REDIS_PORT='tcp://<ClusterIP>:6379'`를 `int(os.getenv("REDIS_PORT"))`가 받아 `ValueError` | `enableServiceLinks: false` | `k3s/web.yaml` (`enableServiceLinks: false`) |
+| 첫 ECR push 권한 오류 | push 역할에 `ecr:BatchGetImage`·`ecr:GetDownloadUrlForLayer` 누락 | 두 권한 추가 | `infra/modules/cicd` |
+| CloudFront 뒤 클라이언트 IP 판별 불가 | 앞단이 CloudFront가 되어 `request.client.host`가 사용자 IP가 아님 | origin request policy에 CloudFront 헤더 포함, `CloudFront-Viewer-Address`로 IP 판별 | PR #26 (`infra/modules/edge`, `infrapilot/dashboard/main.py`) |
 
 ## 인프라 코드
 

@@ -22,6 +22,50 @@
     mode: "0644"
   notify: restart k3s
 
+# swap은 유지하되(끄면 scanner 실행 구간에 OOM 위험) 쓰는 주체를 나눈다:
+#   system.slice(시스템 서비스)는 swap 금지, 파드만 kubelet LimitedSwap으로 허용.
+# k3s 노드 전용이다 — 모니터링 노드는 Docker 컨테이너가 system.slice 아래에서 돌아
+# 여기서 swap을 막으면 1GB 노드에서 OOM 위험이 있어 base-hardening(공통)에 넣지 않는다.
+# 임시로 넣은 system.control/ 쪽 파일은 여기서 지우지 않는다(적용 확인 후 수동 삭제).
+- name: system.slice drop-in dir
+  ansible.builtin.file:
+    path: /etc/systemd/system/system.slice.d
+    state: directory
+    mode: "0755"
+
+- name: block swap for system.slice
+  ansible.builtin.copy:
+    content: |
+      [Slice]
+      MemorySwapMax=0
+    dest: /etc/systemd/system/system.slice.d/50-swap.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+# kubelet이 swap이 켜진 노드에서도 뜨게 하고(failSwapOn: false), 파드는 LimitedSwap으로만 swap을 쓴다.
+# 노드에 있던 수동 설정 파일 내용 그대로.
+- name: kubelet drop-in dir
+  ansible.builtin.file:
+    path: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
+    state: directory
+    mode: "0755"
+
+- name: kubelet swap config (LimitedSwap)
+  ansible.builtin.copy:
+    content: |
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      failSwapOn: false
+      memorySwap:
+        swapBehavior: LimitedSwap
+    dest: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-swap.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart k3s
+
 - name: install k3s
   ansible.builtin.shell: |
     curl -sfL https://get.k3s.io | sh -
