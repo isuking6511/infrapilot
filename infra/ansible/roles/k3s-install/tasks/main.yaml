@@ -44,28 +44,6 @@
     mode: "0644"
   notify: reload systemd
 
-# kubelet이 swap이 켜진 노드에서도 뜨게 하고(failSwapOn: false), 파드는 LimitedSwap으로만 swap을 쓴다.
-# 노드에 있던 수동 설정 파일 내용 그대로.
-- name: kubelet drop-in dir
-  ansible.builtin.file:
-    path: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
-    state: directory
-    mode: "0755"
-
-- name: kubelet swap config (LimitedSwap)
-  ansible.builtin.copy:
-    content: |
-      apiVersion: kubelet.config.k8s.io/v1beta1
-      kind: KubeletConfiguration
-      failSwapOn: false
-      memorySwap:
-        swapBehavior: LimitedSwap
-    dest: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-swap.conf
-    owner: root
-    group: root
-    mode: "0644"
-  notify: restart k3s
-
 - name: install k3s
   ansible.builtin.shell: |
     curl -sfL https://get.k3s.io | sh -
@@ -80,6 +58,24 @@
   ansible.builtin.command: k3s kubectl get nodes
   register: k3s_nodes
   changed_when: false
+
+# kubelet이 swap이 켜진 노드에서도 뜨게 하고(failSwapOn: false), 파드는 LimitedSwap으로만 swap을 쓴다.
+# 노드에 있던 수동 설정 파일 내용 그대로.
+# kubelet.conf.d는 K3s가 만드는 디렉터리라 Ansible이 만들거나 권한을 관리하지 않는다(충돌 방지).
+# 그래서 k3s 설치·기동 뒤에 둔다.
+- name: kubelet swap config (LimitedSwap)
+  ansible.builtin.copy:
+    content: |
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      failSwapOn: false
+      memorySwap:
+        swapBehavior: LimitedSwap
+    dest: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-swap.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart k3s
 
 - name: node output
   ansible.builtin.debug:

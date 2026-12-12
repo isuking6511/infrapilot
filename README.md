@@ -9,7 +9,7 @@
 
 - 1인 구축·운영 (2026.04~)
 - 단일 노드 장애 약 15분 내 복구, 재발 0건
-- GitOps selfHeal 약 4초
+- GitOps selfHeal 약 4초 ([캡처](docs/images/selfheal.png))
 
 ---
 
