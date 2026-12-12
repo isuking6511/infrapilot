@@ -84,16 +84,11 @@ kind: Service
 metadata:
   name: infrapilot-web
 spec:
-  # NodePort 30080 — SG(modules/security)에서 열어둔 포트. 접속: http://<ec2_public_ip>:30080
-  type: NodePort
-  # ★ Local: kube-proxy가 출발지 IP를 SNAT하지 않아 앱이 실제 사용자 IP를 본다.
-  #   기본값 Cluster였을 땐 모든 요청이 노드 내부 IP로 보여서 투표 '1인 1표'와 rate limit이
-  #   "전체 사용자 = 한 사람"으로 걸리는 버그가 있었다. 단일 노드라 Local의 단점(Pod 없는
-  #   노드로 온 트래픽 드롭)도 해당 없음.
-  externalTrafficPolicy: Local
+  # ClusterIP — 외부 노출은 Ingress(k3s/ingress.yaml, Traefik)로만. 노드 포트로 직접 접근하는 경로 없음.
+  # 사용자 IP는 CloudFront-Viewer-Address 헤더로 판별(infrapilot/dashboard/main.py _client_ip).
+  type: ClusterIP
   selector:
     app: infrapilot-web
   ports:
   - port: 8000
     targetPort: 8000
-    nodePort: 30080
