@@ -127,11 +127,11 @@ push하면 CI가 돌고, 앱 파일이 바뀌었으니 deploy까지 이어집니
 [node] k3s kubectl get deploy infrapilot-web -o jsonpath='{.spec.template.spec.containers[0].image}'   # 커밋 SHA 태그
 [node] k3s kubectl create job --from=cronjob/infrapilot-scanner-job scan-now   # 15분 안 기다리고 바로 스캔
 [node] k3s kubectl logs -f job/scan-now
-[mac]  curl -s http://<ec2_public_ip>:30080/health
-[mac]  curl -s http://<ec2_public_ip>:30080/metrics | grep infrapilot_scanner
+[mac]  curl -s https://pickboard.site/health
+[mac]  curl -s https://pickboard.site/metrics | grep infrapilot_scanner
 ```
-브라우저에서 `http://<ec2_public_ip>:30080` → 종목 클릭 → 투표·댓글 남기기.
-다른 기기(휴대폰 LTE)에서도 투표해 보고 집계가 2표로 늘면 클라이언트 IP 보존(`externalTrafficPolicy: Local`)도 확인된 것.
+브라우저에서 `https://pickboard.site` → 종목 클릭 → 투표·댓글 남기기.
+다른 기기(휴대폰 LTE)에서도 투표해 보고 집계가 2표로 늘면 클라이언트 IP 판별(CloudFront `CloudFront-Viewer-Address` 헤더)도 확인된 것.
 
 ## 9. (선택) 모니터링
 
