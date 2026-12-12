@@ -1,8 +1,8 @@
 ---
-# Traefik(Ingress) 비활성화: 웹은 NodePort(30080)로만 서비스해서 Ingress가 필요 없고,
-# 1GB 노드에서 Traefik이 OOM으로 죽었던 적도 있다 → 안 쓰는 컴포넌트는 끄고 메모리를 앱에 준다.
-# config.yaml은 설치 전/후 모두 적용됨(이미 설치된 노드는 k3s 재시작 시 Traefik이 제거됨).
-# 나중에 Ingress가 필요해지면 이 값을 false로 바꾸고 다시 실행.
+# K3s 번들 Traefik 비활성화: Traefik은 Argo CD Application(argocd/traefik-app.yaml, Helm)으로
+# 설치해 버전·리소스를 git으로 관리한다. 번들 Traefik은 끈다.
+# config.yaml은 설치 전/후 모두 적용됨(이미 설치된 노드는 k3s 재시작 시 번들 Traefik이 제거됨).
+# 번들 Traefik을 쓰려면 k3s_disable_traefik를 false로 바꾸고 다시 실행.
 - name: k3s config dir
   ansible.builtin.file:
     path: /etc/rancher/k3s

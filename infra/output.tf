@@ -1,6 +1,6 @@
 output "ec2_public_ip" {
   value       = module.compute.ec2_public_ip
-  description = "K3s 노드 퍼블릭 IP (대시보드: http://<ip>:30080)"
+  description = "K3s 노드 퍼블릭 IP (EIP). 웹은 CloudFront 경유(https://pickboard.site)로만 접속"
 }
 
 output "ec2_instance_id" {

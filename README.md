@@ -71,7 +71,7 @@
 | 프라이빗 서브넷 | `10.0.3.0/24`(a), `10.0.4.0/24`(b), 인터넷 경로 없음 | RDS 전용, DB 서브넷 그룹 요건(2 AZ) |
 | NAT | 없음 | 월 약 $14 절감 |
 | 노드 SG | 80/tcp ← CloudFront prefix list, 443 닫음 | CloudFront 경유 트래픽만 오리진 도달 |
-| 노드 SG | 22·6443/tcp ← `my_ip`, 30080/tcp ← `0.0.0.0/0` | 관리용 · NodePort |
+| 노드 SG | 22·6443/tcp ← `my_ip` | 관리용 |
 | 모니터링 SG | 8428·3100/tcp ← 노드 SG만 | Alloy 전송 경로만 허용 |
 | RDS SG | 5432/tcp ← 노드 SG만 | SG 참조, CIDR 허용 없음 |
 
@@ -120,7 +120,7 @@
 | 이름 | 종류 | 역할 | 주요 설정 |
 |---|---|---|---|
 | web | Deployment | FastAPI 대시보드·API | replicas 1, 메모리 150Mi/250Mi, `/health` probe, 무중단 롤링(maxSurge 1) |
-| web | Service | NodePort 30080 | `externalTrafficPolicy: Local` |
+| web | Service | ClusterIP 8000 | Ingress(Traefik)로만 노출 |
 | web | Pod 보안 | non-root | uid 1000, `allowPrivilegeEscalation: false`, `enableServiceLinks: false` |
 | scanner | CronJob | 업비트 수집·분석 → Redis | `*/15`, `concurrencyPolicy: Forbid`, `backoffLimit: 1`, `activeDeadlineSeconds: 600` |
 | scanner | 리소스 | web과 같은 이미지 | 메모리 150Mi/300Mi, 이력 성공·실패 각 3개, `ttlSecondsAfterFinished: 3600` |
