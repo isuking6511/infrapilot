@@ -38,7 +38,7 @@ terraform -chdir=infra import module.cicd.aws_iam_openid_connect_provider.github
 k3s kubectl delete deploy,svc infrapilot-dashboard --ignore-not-found
 ```
 
-## 2. Terraform plan → apply (20분, RDS 생성에 5~10분)
+## 2. Terraform plan → apply (10분)
 
 ```bash
 [mac] terraform -chdir=infra init
@@ -50,14 +50,14 @@ k3s kubectl delete deploy,svc infrapilot-dashboard --ignore-not-found
 | 동작 | 리소스 |
 |---|---|
 | `-` destroy | `module.compute.aws_instance.nat`, `module.nat_security.*`, `aws_route.private_nat`, `module.compute.aws_iam_role_policy.rds_describe` |
-| `+` create | `module.rds.*`(DB subnet group·인스턴스), `module.rds_security.*`, `module.ecr.aws_ecr_repository.web`·lifecycle, `module.cicd.*`(OIDC·배포 Role·정책·SSM 연결) |
+| `+` create | `module.dynamodb.*`(투표·댓글 테이블), `module.compute.aws_iam_role_policy.social_table`, `module.ecr.aws_ecr_repository.web`·lifecycle, `module.cicd.*`(OIDC·배포 Role·정책·SSM 연결) |
 | `~` / `-/+` | SG 규칙 `allow_ssh`·`allow_k8s`(my_ip로 좁혀짐), 리소스 태그(default_tags) |
 
 > ★ `module.compute.aws_instance.pilot_ec2`에 `-/+`(replace)가 뜨면 **절대 apply 하지 말 것.** 태그 `~` 변경만 정상.
 
 ```bash
 [mac] terraform -chdir=infra apply
-[mac] terraform -chdir=infra output    # web_repository_url, deploy_role_arn, db_endpoint 메모
+[mac] terraform -chdir=infra output    # web_repository_url, deploy_role_arn 메모
 ```
 
 ## 3. Ansible (10분)
@@ -86,17 +86,14 @@ k3s kubectl delete deploy,svc infrapilot-dashboard --ignore-not-found
 ```
 `Online`이면 OK. 방금 Role을 붙였다면 몇 분 걸림. 10분 지나도 없으면 `[node] sudo snap restart amazon-ssm-agent`.
 
-## 5. DB Secret 생성 (5분)
+## 5. Secret 생성 (1분)
 
 ```bash
 [node] k3s kubectl create secret generic db-secret \
-  --from-literal=host=<terraform output db_endpoint> \
-  --from-literal=name=infrapilot \
-  --from-literal=user=<tfvars의 db_username> \
-  --from-literal=password='<tfvars의 db_password>' \
   --from-literal=vote-salt="$(openssl rand -hex 16)"
 ```
-테이블은 웹이 첫 DB 접속 때 자동 생성합니다(`CREATE TABLE IF NOT EXISTS`).
+IP 해시용 salt 하나만 들어갑니다. 값이 바뀌면 같은 사람이 다시 투표할 수 있으니 운영 중에는 다시 만들지 마세요.
+DynamoDB는 노드 IAM Role로 접근하므로 DB 비밀번호가 없습니다.
 
 ## 6. GitHub 설정 (5분)
 
@@ -161,12 +158,11 @@ push하면 CI가 돌고, 앱 파일이 바뀌었으니 deploy까지 이어집니
 
 ```bash
 # 1) GitHub 변수 DEPLOY_ENABLED = false   → 이후 CI는 계속 초록불, deploy만 건너뜀
-# 2) (원하면) RDS 데이터 보관
-[node] k3s kubectl run pgdump --rm -it --image=postgres:15 --restart=Never -- \
-  pg_dump "postgresql://<user>:<pw>@<db_endpoint>/infrapilot" > votes_backup.sql
-# 3) 전부 삭제
+# 2) (원하면) 투표·댓글 보관
+[mac] aws dynamodb scan --region ap-northeast-2 --table-name infrapilot-social > social_backup.json
+# 3) 전부 삭제 — 먼저 infra/modules/dynamodb/main.tf의 deletion_protection_enabled를 false로 바꿔 apply
 [mac] terraform -chdir=infra destroy
-# 4) 남는 과금 확인: EC2·RDS·EBS 볼륨·Elastic IP·ECR이 0인지, Billing 콘솔 확인
+# 4) 남는 과금 확인: EC2·DynamoDB·EBS 볼륨·Elastic IP·ECR이 0인지, Billing 콘솔 확인
 ```
 다시 올릴 땐 0~8단계를 반복하면 됩니다(IaC라 `apply` 한 번 + 플레이북 한 번).
 
@@ -178,7 +174,7 @@ push하면 CI가 돌고, 앱 파일이 바뀌었으니 deploy까지 이어집니
 |---|---|---|
 | `ImagePullBackOff` | `kubectl describe pod` → `no basic auth`/`401` | `[node] sudo systemctl start ecr-refresh.service` 후 Pod 삭제 |
 | 웹은 뜨는데 "rankings 아직 없음" | `kubectl get cronjob,jobs` | `kubectl create job --from=cronjob/infrapilot-scanner-job scan-now` |
-| 투표/댓글만 503 | `kubectl logs deploy/infrapilot-web` | RDS 상태·`db-secret` 값 확인 (랭킹은 영향 없음 — 장애 격리) |
+| 투표/댓글만 503 | `kubectl logs deploy/infrapilot-web` | 로그의 `DynamoDB` 오류 확인: `AccessDenied`면 노드 Role의 `social-table` 정책, `ProvisionedThroughputExceeded`면 용량 초과 (랭킹은 영향 없음 — 장애 격리) |
 | Pod `OOMKilled` | `kubectl top pods`, `free -m` | 스캐너와 웹 동시 실행 시 피크. Alloy 제거 또는 limits 조정 |
 | CI `secrets` 잡 실패 | gitleaks 로그의 파일·커밋 | 진짜 키면 **먼저 키를 폐기·재발급**(히스토리에 남은 키는 지워도 이미 유출된 것으로 간주), 오탐이면 `.gitleaksignore`에 fingerprint 추가 |
 | CD의 SSM 단계 실패 | Actions 로그의 stdout/stderr | `aws ssm describe-instance-information`이 Online인지, 인스턴스 Name 태그가 `infrapilot`인지 |

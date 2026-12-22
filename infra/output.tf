@@ -23,16 +23,6 @@ output "web_repository_url" {
 #   description = "GitHub 저장소 변수 AWS_DEPLOY_ROLE_ARN에 넣을 값"
 # }
 
-output "db_endpoint" {
-  value       = module.rds.db_endpoint
-  description = "RDS 접속 엔드포인트 (votes/comments)"
-}
-
-output "db_name" {
-  value       = module.rds.db_name
-  description = "RDS 데이터베이스 이름"
-}
-
 output "github_actions_role_arn" {
   value       = module.cicd.role_arn
   description = "GitHub Variables의 AWS_ROLE_ARN에 넣을 값"
