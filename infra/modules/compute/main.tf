@@ -34,6 +34,22 @@ resource "aws_iam_role_policy_attachment" "ecr_readonly" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
 }
 
+# 투표·댓글 테이블 하나에 쓰기·조회만 허용 (삭제·스캔·다른 테이블 접근 불가).
+# 한계: 노드 Role이라 같은 노드의 다른 파드도 이 권한을 쓸 수 있음 → 권한 범위를 좁혀 피해를 제한.
+resource "aws_iam_role_policy" "social_table" {
+  name = "social-table"
+  role = aws_iam_role.k3s_ec2.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:PutItem", "dynamodb:Query"]
+      Resource = var.social_table_arn
+    }]
+  })
+}
+
 resource "aws_iam_instance_profile" "k3s_ec2" {
   name = "infrapilot-k3s-profile"
   role = aws_iam_role.k3s_ec2.name
@@ -65,6 +81,13 @@ sysctl vm.swappiness=10
 apt-get update -y
 apt-get install -y awscli
 EOF
+
+  # IMDSv2 강제. hop 2 = 파드가 노드 Role의 임시 자격증명을 받으려면 필요(파드 네트워크가 1홉 추가).
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
+  }
 
   root_block_device {
     volume_size = 20

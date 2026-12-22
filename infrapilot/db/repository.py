@@ -1,145 +1,130 @@
-"""투표·댓글 저장소 (RDS PostgreSQL).
+"""투표·댓글 저장소 (DynamoDB 단일 테이블).
 
-- SQL은 전부 파라미터 바인딩(%s) → 문자열 포매팅 없음 → SQL injection 차단 (CLAUDE.md §5.4).
-- 접속 정보는 환경변수(K8s Secret 주입)로만 받는다. 코드·이미지에 평문 없음 (§5.1).
-- 요청마다 커넥션을 열고 닫는다. 트래픽이 작은 지금은 이게 가장 단순하고,
-  커넥션 풀은 동시 접속이 늘면 도입(트레이드오프: 요청당 TCP+TLS 핸드셰이크 비용).
+왜 DynamoDB: 접근 패턴이 "종목+TF로 조회"뿐이라 JOIN이 필요 없고, 무료 한도 안에서 운영된다.
+
+키 설계 (infra/modules/dynamodb/main.tf와 짝)
+- 투표: PK="BTC/KRW#1h", SK="VOTE#<voter_hash>"       같은 키는 덮어씀 → 1인 1표
+- 댓글: PK="BTC/KRW#1h", SK="COMMENT#<UTC시각>#<id>"  SK 역순 조회 → 최신순
+
+인증: 비밀번호 없음. boto3가 노드 IAM Role의 임시 자격증명을 자동으로 받아 쓴다 (CLAUDE.md §5.3).
+로컬: AWS_ENDPOINT_URL_DYNAMODB 환경변수로 dynamodb-local을 바라본다 (docker-compose.yaml).
 """
 
 import os
 import threading
-from datetime import timezone
+import uuid
+from datetime import datetime, timezone
 
-import psycopg2
+import boto3
+from botocore.config import Config
 
-from infrapilot.db.schema import CREATE_TABLES_SQL
+# DB가 느려도 요청이 오래 매달리지 않게 짧게 끊는다(boto3 기본값은 60초). 실패하면 API가 503을 돌려준다.
+_CONFIG = Config(
+    connect_timeout=1,
+    read_timeout=2,
+    retries={"mode": "standard", "total_max_attempts": 2},
+)
 
-_schema_ready = False
-_schema_lock = threading.Lock()
-
-
-def _connect():
-    return psycopg2.connect(
-        host=os.environ["DB_HOST"],
-        port=os.environ.get("DB_PORT", "5432"),
-        dbname=os.environ["DB_NAME"],
-        user=os.environ["DB_USER"],
-        password=os.environ["DB_PASSWORD"],
-        # DB가 죽었을 때 요청이 무한정 매달리지 않게 — 3초 안에 실패하고 API가 503을 돌려준다.
-        connect_timeout=3,
-    )
+_client = None
+_client_lock = threading.Lock()
 
 
-def _ensure_schema(conn) -> None:
-    """프로세스당 첫 접속 때 1회 CREATE TABLE IF NOT EXISTS 실행.
-
-    왜 여기서: 이전엔 init_db()를 아무도 호출하지 않아 RDS를 새로 만들면 테이블이 없어서
-    투표가 500으로 실패했다. 테이블 2개 규모라 Alembic 같은 마이그레이션 도구는 과하고,
-    idempotent DDL을 첫 접근 때 실행하면 배포 순서(DB 먼저? 앱 먼저?)를 신경 쓸 필요가 없다.
-    트레이드오프: 컬럼 변경 같은 '진짜 마이그레이션'이 필요해지면 그때 도구를 들인다.
-    """
-    global _schema_ready
-    if _schema_ready:
-        return
-    with _schema_lock:
-        if _schema_ready:
-            return
-        with conn.cursor() as cur:
-            cur.execute(CREATE_TABLES_SQL)
-        conn.commit()
-        _schema_ready = True
+def _db():
+    """클라이언트는 프로세스당 하나. 생성 비용(메모리 약 12MB)이 크고 생성 과정은 thread-safe가 아니라
+    락으로 한 번만 만든다. 만들어진 클라이언트는 여러 스레드가 같이 써도 안전하다."""
+    global _client
+    if _client is None:
+        with _client_lock:
+            if _client is None:
+                _client = boto3.client(
+                    "dynamodb",
+                    region_name=os.environ.get("AWS_REGION", "ap-northeast-2"),
+                    config=_CONFIG,
+                )
+    return _client
 
 
-def get_connection():
-    conn = _connect()
-    try:
-        _ensure_schema(conn)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+def _table() -> str:
+    return os.environ.get("DYNAMODB_TABLE", "infrapilot-social")
 
 
-def init_db() -> None:
-    """수동 초기화용(로컬 docker-compose 등). 운영에서는 get_connection()이 알아서 처리."""
-    conn = get_connection()
-    conn.close()
+def _pk(symbol: str, timeframe: str) -> str:
+    return f"{symbol}#{timeframe}"
 
 
-def _iso_utc(dt) -> str:
-    """TIMESTAMPTZ → 'Z'가 붙은 ISO 문자열. 브라우저가 시간대를 오해하지 않게(예전엔 naive
-    TIMESTAMP라 KST 브라우저가 UTC 시각을 로컬로 읽어 '9시간 전'으로 보이는 버그가 있었다)."""
+def _iso_utc(dt: datetime) -> str:
+    """'Z'가 붙은 UTC 문자열. 마이크로초까지 자릿수를 고정해야 문자열 정렬 = 시간 정렬이 된다(SK에 사용)."""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def vote_item(symbol: str, timeframe: str, direction: int, voter_hash: str, created_at: str) -> dict:
+    return {
+        "PK": {"S": _pk(symbol, timeframe)},
+        "SK": {"S": f"VOTE#{voter_hash}"},
+        "direction": {"N": str(direction)},
+        "created_at": {"S": created_at},
+    }
+
+
+def comment_item(symbol: str, timeframe: str, content: str, author_hash: str, created_at: str, uid: str) -> dict:
+    return {
+        "PK": {"S": _pk(symbol, timeframe)},
+        "SK": {"S": f"COMMENT#{created_at}#{uid}"},   # uid: 같은 시각의 댓글끼리 덮어쓰지 않게
+        "content": {"S": content},
+        "author_hash": {"S": author_hash},
+        "created_at": {"S": created_at},
+    }
 
 
 def cast_vote(symbol: str, timeframe: str, direction: int, voter_hash: str) -> None:
-    """찬(1)/반(-1) 투표. 같은 voter_hash가 다시 투표하면 기존 표를 갱신(누적 아님) —
+    """찬(1)/반(-1) 투표. 같은 voter_hash가 다시 투표하면 기존 표를 덮어쓴다(누적 아님) —
     "1인 1표" 원칙(voter_hash 단위, IP 우회는 못 막는 한계는 CLAUDE.md §5.4에 명시)."""
-    sql = """
-        INSERT INTO votes (symbol, timeframe, direction, voter_hash)
-        VALUES (%s, %s, %s, %s)
-        ON CONFLICT (symbol, timeframe, voter_hash) DO UPDATE SET
-            direction  = EXCLUDED.direction,
-            created_at = NOW()
-    """
-    conn = get_connection()
-    try:
-        with conn, conn.cursor() as cur:   # with conn: 성공 시 commit, 예외 시 rollback
-            cur.execute(sql, (symbol, timeframe, direction, voter_hash))
-    finally:
-        conn.close()
+    now = _iso_utc(datetime.now(timezone.utc))
+    _db().put_item(TableName=_table(), Item=vote_item(symbol, timeframe, direction, voter_hash, now))
 
 
 def get_vote_summary(symbol: str, timeframe: str) -> dict:
-    """종목·TF의 찬/반 집계."""
-    sql = """
-        SELECT
-            COUNT(*) FILTER (WHERE direction = 1)  AS bull,
-            COUNT(*) FILTER (WHERE direction = -1) AS bear
-        FROM votes
-        WHERE symbol = %s AND timeframe = %s
-    """
-    conn = get_connection()
-    try:
-        with conn, conn.cursor() as cur:
-            cur.execute(sql, (symbol, timeframe))
-            bull, bear = cur.fetchone()
-    finally:
-        conn.close()
+    """종목·TF의 찬/반 집계. 별도 카운터 없이 표를 직접 세므로 집계가 어긋날 일이 없다
+    (트레이드오프: 표가 많아지면 읽기 비용 증가 → 그때 카운터 도입)."""
+    bull = bear = 0
+    # 응답이 1MB를 넘으면 나눠서 오므로 paginator로 끝까지 읽는다.
+    pages = _db().get_paginator("query").paginate(
+        TableName=_table(),
+        KeyConditionExpression="PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues={":pk": {"S": _pk(symbol, timeframe)}, ":prefix": {"S": "VOTE#"}},
+        ProjectionExpression="direction",
+        ConsistentRead=True,   # 방금 누른 내 표가 바로 집계에 보이게
+    )
+    for page in pages:
+        for item in page["Items"]:
+            if item["direction"]["N"] == "1":
+                bull += 1
+            else:
+                bear += 1
     return {"bull": bull, "bear": bear}
 
 
 def add_comment(symbol: str, timeframe: str, content: str, author_hash: str) -> None:
-    """댓글 저장. content 길이 검증은 API 레이어(pydantic)가 먼저 하고,
-    DB VARCHAR(500)이 마지막 방어선."""
-    sql = """
-        INSERT INTO comments (symbol, timeframe, content, author_hash)
-        VALUES (%s, %s, %s, %s)
-    """
-    conn = get_connection()
-    try:
-        with conn, conn.cursor() as cur:
-            cur.execute(sql, (symbol, timeframe, content, author_hash))
-    finally:
-        conn.close()
+    """댓글 저장. 길이 검증은 API 레이어(pydantic, 400자)가 한다."""
+    now = _iso_utc(datetime.now(timezone.utc))
+    item = comment_item(symbol, timeframe, content, author_hash, now, uuid.uuid4().hex[:12])
+    _db().put_item(TableName=_table(), Item=item)
 
 
 def get_comments(symbol: str, timeframe: str, limit: int = 50) -> list[dict]:
-    """최신순 댓글. XSS 방지(HTML 이스케이프)는 렌더링 시점(프론트)에서 처리."""
-    sql = """
-        SELECT content, author_hash, created_at
-        FROM comments
-        WHERE symbol = %s AND timeframe = %s
-        ORDER BY created_at DESC
-        LIMIT %s
-    """
-    conn = get_connection()
-    try:
-        with conn, conn.cursor() as cur:
-            cur.execute(sql, (symbol, timeframe, limit))
-            rows = cur.fetchall()
-    finally:
-        conn.close()
-    return [{"content": c, "author_hash": a, "created_at": _iso_utc(t)} for c, a, t in rows]
+    """최신순 댓글. XSS 방지(HTML 이스케이프)는 렌더링 시점(프론트)에서 처리.
+    limit(API 상한 200) × 댓글 최대 크기(약 2KB) < 1MB라 한 번의 Query로 충분하다."""
+    res = _db().query(
+        TableName=_table(),
+        KeyConditionExpression="PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues={":pk": {"S": _pk(symbol, timeframe)}, ":prefix": {"S": "COMMENT#"}},
+        ScanIndexForward=False,
+        Limit=limit,
+        ConsistentRead=True,   # 방금 쓴 내 댓글이 바로 보이게
+    )
+    return [
+        {"content": i["content"]["S"], "author_hash": i["author_hash"]["S"], "created_at": i["created_at"]["S"]}
+        for i in res["Items"]
+    ]

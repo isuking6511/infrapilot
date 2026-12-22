@@ -31,16 +31,22 @@ module "rds" {
   rds_sg_id          = module.rds_security.sg_id
 }
 
+# 투표·댓글 새 저장소. 웹 전환·검증이 끝나면 위 rds, rds_security 모듈을 제거한다.
+module "dynamodb" {
+  source = "./modules/dynamodb"
+}
+
 # 웹/스캐너 공용 이미지 레지스트리 (infrapilot-web 하나).
 module "ecr" {
   source = "./modules/ecr"
 }
 
 module "compute" {
-  source    = "./modules/compute"
-  subnet_id = module.vpc.public_subnet1_id
-  sg_id     = module.security.sg_id
-  key_name  = var.key_name
+  source           = "./modules/compute"
+  subnet_id        = module.vpc.public_subnet1_id
+  sg_id            = module.security.sg_id
+  key_name         = var.key_name
+  social_table_arn = module.dynamodb.table_arn
 }
 
 # 모니터링 

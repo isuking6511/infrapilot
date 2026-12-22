@@ -15,7 +15,7 @@ dependencies = [
     "uvicorn>=0.29",
     "pydantic>=2.0",
     "redis>=5.0",
-    "psycopg2-binary>=2.9",     # votes/comments RDS 접속 (db/repository.py)
+    "boto3>=1.34",              # votes/comments DynamoDB 접속 (db/repository.py)
     "ccxt>=4.0",                # scanner_job 업비트 수집
     "prometheus-client>=0.20",  # /metrics
 ]
@@ -28,6 +28,7 @@ dev = [
     "ruff>=0.4",
     "httpx>=0.27",      # FastAPI TestClient
     "fakeredis>=2.20",  # Redis 없이 API 테스트
+    "moto[dynamodb]>=5.0",  # AWS 없이 저장소 테스트
     "numpy>=1.26",      # 골든 테스트의 참조 엔진(Pine 복제)이 사용
     "pandas>=2.0",
 ]

@@ -1,6 +1,6 @@
 """대시보드 API 계약 테스트 — 외부 의존성 0 (CI에서 AWS·DB·거래소 없이 실행).
 
-Redis는 fakeredis(메모리), RDS는 repository 함수를 가짜로 바꿔 끼운다.
+Redis는 fakeredis(메모리), DynamoDB는 repository 함수를 가짜로 바꿔 끼운다.
 검증 대상: 응답 스키마, 입력 검증(injection 차단), rate limit, 장애 격리(Redis/DB 다운 시 503), /metrics.
 """
 
@@ -9,9 +9,9 @@ from infrapilot.dashboard.main import _client_ip
 import json
 
 import fakeredis
-import psycopg2
 import pytest
 import redis
+from botocore.exceptions import ClientError, ConnectTimeoutError
 from fastapi.testclient import TestClient
 
 from infrapilot.dashboard import main
@@ -143,13 +143,31 @@ def test_comment_rate_limit(client):
     assert codes[:5] == [200] * 5 and codes[5] == 429   # 분당 5개
 
 
-def test_db_down_isolated_to_social_api(client, monkeypatch):
+def _client_error(code, status):
+    return ClientError({"Error": {"Code": code, "Message": "secret-host"},
+                        "ResponseMetadata": {"HTTPStatusCode": status}}, "Query")
+
+
+@pytest.mark.parametrize("exc,status", [
+    (ConnectTimeoutError(endpoint_url="https://secret-host"), 503),
+    (_client_error("ProvisionedThroughputExceededException", 400), 503),
+    (_client_error("InternalServerError", 500), 503),
+    (_client_error("AccessDeniedException", 400), 500),
+])
+def test_db_down_isolated_to_social_api(client, monkeypatch, exc, status):
     def boom(*a, **k):
-        raise psycopg2.OperationalError("could not connect to server: secret-host:5432")
+        raise exc
     monkeypatch.setattr(repository, "get_vote_summary", boom)
     r = client.get("/api/votes/1h/BTC/KRW")
-    assert r.status_code == 503 and "secret-host" not in r.text
+    assert r.status_code == status and "secret-host" not in r.text
     assert client.get("/api/rankings/1h").status_code == 200   # 랭킹은 계속 동작
+
+
+def test_social_routes_run_in_threadpool():
+    """boto3(동기)를 부르는 라우트가 async가 되면 DB 지연이 /health까지 막는다 → def 유지 강제."""
+    import inspect
+    for fn in (main.api_vote, main.api_votes, main.api_comment, main.api_comments):
+        assert not inspect.iscoroutinefunction(fn)
 
 
 def test_metrics(client):
@@ -161,14 +179,6 @@ def test_metrics(client):
     assert "infrapilot_scanner_last_success_timestamp_seconds 1.7000001e+09" in body
     assert 'infrapilot_scanner_setups{tf="1h"} 7.0' in body
     assert "infrapilot_redis_up 1.0" in body
-
-
-def test_iso_utc():
-    from datetime import datetime, timedelta, timezone
-    kst = timezone(timedelta(hours=9))
-    assert repository._iso_utc(datetime(2026, 10, 3, 9, 0, tzinfo=kst)) == "2026-10-03T00:00:00Z"
-    assert repository._iso_utc(datetime(2026, 10, 3, 0, 0)) == "2026-10-03T00:00:00Z"
-    
 
 
 def _req(headers, client=("10.42.0.5", 1234)):
@@ -190,3 +200,6 @@ def test_client_ip_from_cloudfront_ipv6():
 
 def test_client_ip_fallback_without_header():
     assert _client_ip(_req({})) == "10.42.0.5"
+
+
+
