@@ -1,8 +1,6 @@
 """투표·댓글 저장소 테스트 — moto(메모리 DynamoDB)로 실제 boto3 호출을 검증. AWS 접속 없음."""
 
-import importlib.util
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import boto3
 import pytest
@@ -65,19 +63,3 @@ def test_iso_utc_is_fixed_width():
     kst = timezone(timedelta(hours=9))
     assert repo._iso_utc(datetime(2026, 10, 3, 9, 0, tzinfo=kst)) == "2026-10-03T00:00:00.000000Z"
     assert repo._iso_utc(datetime(2026, 10, 3, 0, 0)) == "2026-10-03T00:00:00.000000Z"
-
-
-def test_migration_is_idempotent_and_keeps_newer_vote(table):
-    path = Path(__file__).parent.parent / "scripts" / "migrate_rds_to_dynamodb.py"
-    spec = importlib.util.spec_from_file_location("migrate", path)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    base = {"symbol": "BTC/KRW", "timeframe": "1h", "created_at": "2026-10-03T09:00:00.5+09:00"}
-    items = m.to_items({"votes": [{**base, "direction": 1, "voter_hash": "a"}],
-                        "comments": [{**base, "id": i, "content": f"c{i}", "author_hash": "a"} for i in (1, 2)]})
-    repo.cast_vote("BTC/KRW", "1h", -1, "a")   # 전환 후 사용자가 다시 투표한 상황
-    assert m.load(items) == (2, 1)
-    assert m.load(items) == (0, 3)
-    assert repo.get_vote_summary("BTC/KRW", "1h") == {"bull": 0, "bear": 1}
-    got = repo.get_comments("BTC/KRW", "1h")
-    assert len(got) == 2 and got[0]["created_at"] == "2026-10-03T00:00:00.500000Z"

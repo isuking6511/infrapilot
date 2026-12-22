@@ -17,7 +17,7 @@
 - Argo CD selfHeal: replicas 드리프트를 약 4초 내 git 상태로 복구, 서비스 무중단
 - `git revert` 롤백 반영 약 8분 (merge → CI 빌드 → deploy 브랜치 → Argo CD 3분 폴링 → pull)
 
-**Tech Stack**: AWS · Terraform · Ansible · K3s · Argo CD · GitHub Actions · FastAPI · Redis · PostgreSQL · VictoriaMetrics · Loki · Grafana
+**Tech Stack**: AWS · Terraform · Ansible · K3s · Argo CD · GitHub Actions · FastAPI · Redis · DynamoDB · VictoriaMetrics · Loki · Grafana
 
 ---
 
@@ -38,7 +38,7 @@
 | Workloads | Argo CD | deploy 브랜치 → 클러스터 동기화 |
 | Workloads | Alloy | 메트릭·로그 수집 → 모니터링 노드 |
 | Data | Redis | 재생성 가능한 분석 결과 (TTL, 영속화 끔) |
-| Data | RDS PostgreSQL | 재생성 불가한 투표·댓글, 프라이빗 서브넷 |
+| Data | DynamoDB | 재생성 불가한 투표·댓글, 노드 IAM Role로만 접근 |
 | Observability | VictoriaMetrics · Loki · Grafana | 메트릭 · 로그 · 대시보드, 알림 → Discord |
 | CI/CD | GitHub Actions, ECR | 검사·빌드·푸시, 커밋 SHA 태그 이미지 |
 | Access | SSM Session Manager | IAM 인증 노드 접속 |
@@ -56,7 +56,7 @@
 | GitOps/CI | GitHub Actions, Argo CD, Kustomize | OIDC, kubeconform 0.6.7, kustomize v5.4.3 |
 | Observability | VictoriaMetrics, Loki, Grafana, Alloy | v1.118.0 · 3.5.1 · 12.0.2 · Helm |
 | App | Python, FastAPI, ccxt | Python 3.12, `prometheus-client`로 `/metrics` |
-| Data | Redis, PostgreSQL | `redis:7-alpine`, RDS PostgreSQL 15 |
+| Data | Redis, DynamoDB | `redis:7-alpine`, 프로비저닝 5 RCU / 5 WCU |
 
 ---
 
@@ -68,12 +68,11 @@
 |---|---|---|
 | VPC | `10.0.0.0/16`, DNS 지원·호스트네임 활성 | 단일 VPC |
 | 퍼블릭 서브넷 | `10.0.1.0/24`(a), `10.0.2.0/24`(b), IGW 라우트 | K3s 노드·모니터링 노드는 a에 배치 |
-| 프라이빗 서브넷 | `10.0.3.0/24`(a), `10.0.4.0/24`(b), 인터넷 경로 없음 | RDS 전용, DB 서브넷 그룹 요건(2 AZ) |
+| 프라이빗 서브넷 | `10.0.3.0/24`(a), `10.0.4.0/24`(b), 인터넷 경로 없음 | 현재 비어 있음 (RDS 제거 후 유지, 무료) |
 | NAT | 없음 | 월 약 $14 절감 |
 | 노드 SG | 80/tcp ← CloudFront prefix list, 443 닫음 | CloudFront 경유 트래픽만 오리진 도달 |
 | 노드 SG | 22·6443/tcp ← `my_ip` | 관리용 |
 | 모니터링 SG | 8428·3100/tcp ← 노드 SG만 | Alloy 전송 경로만 허용 |
-| RDS SG | 5432/tcp ← 노드 SG만 | SG 참조, CIDR 허용 없음 |
 
 ### Edge
 
@@ -100,8 +99,8 @@
 
 | 리소스 | 설정 | 이유 |
 |---|---|---|
-| RDS | PostgreSQL 15, db.t3.micro, 20GB, `publicly_accessible = false` | 투표·댓글만 저장, 외부 접근 차단 |
-| RDS 서브넷 | 프라이빗 a·b DB 서브넷 그룹 | 인터넷 경로 없는 배치 |
+| DynamoDB | `infrapilot-social`, 프로비저닝 5 RCU / 5 WCU, 삭제 보호 | 투표·댓글만 저장, 무료 한도 내 고정 용량 |
+| DynamoDB 권한 | 노드 Role에 이 테이블의 `PutItem`, `Query`만 | DB 비밀번호 없이 최소 권한 |
 | Redis | `redis:7-alpine`, maxmemory 80mb, `allkeys-lru`, 영속화 끔 | 재생성 가능한 캐시 |
 
 ### IAM
@@ -192,7 +191,7 @@ PR → CI 5잡 → main merge → build-push (arm64 네이티브 러너)
 |---|---|
 | CI 자격증명 | OIDC 임시 키, 신뢰 조건 `sub`를 main 브랜치로 제한 |
 | IAM | ECR push는 레포 1개 한정, 노드는 역할 기반, 루트 액세스 키 미사용 |
-| 네트워크 | RDS 프라이빗 서브넷·퍼블릭 접근 없음, RDS SG는 노드 SG에서만 허용 |
+| 데이터 접근 | DynamoDB는 노드 IAM Role로만 접근, 테이블 하나의 `PutItem`·`Query`만 허용, DB 비밀번호 없음 |
 | 네트워크 | 오리진 80은 CloudFront prefix list만, 443 닫음, 모니터링 SG는 노드 SG에서만 8428·3100 |
 | 변수 검증 | `my_ip`가 `0.0.0.0/0`이면 Terraform이 거부 |
 | 노드 접근 | SSM Session Manager (IAM 인증), 비밀번호 로그인·root 로그인 차단, fail2ban |
@@ -217,8 +216,7 @@ PR → CI 5잡 → main merge → build-push (arm64 네이티브 러너)
 |---|---|
 | `vpc` | VPC, 퍼블릭·프라이빗 서브넷 각 2개, IGW, 라우트 테이블 |
 | `security` | K3s 노드 SG와 인바운드 규칙 (CloudFront prefix list 포함) |
-| `rds_security` | RDS SG (5432, 노드 SG 참조) |
-| `rds` | DB 서브넷 그룹, RDS PostgreSQL 15 |
+| `dynamodb` | 투표·댓글 테이블 (프로비저닝, 삭제 보호) |
 | `ecr` | ECR 레포, 라이프사이클 정책 (최근 3개) |
 | `compute` | K3s EC2, IAM 역할·인스턴스 프로파일, EIP |
 | `monitoring` | 모니터링 EC2, SG, IAM 역할·인스턴스 프로파일 |
@@ -258,10 +256,11 @@ PR → CI 5잡 → main merge → build-push (arm64 네이티브 러너)
 | HTTPS는 CloudFront + ACM | 인증서 발급·갱신을 AWS에 맡기고, 노드에 cert-manager 파드를 늘리지 않음 |
 | 노드 80은 CloudFront prefix list만 허용, 443 닫음 | CloudFront 우회 차단, TLS는 엣지에서 종료 |
 | EIP로 노드 IP 고정 | 공인 IPv4 단가는 자동 할당과 같고, 재시작해도 오리진 주소가 안 바뀜 |
-| NAT 제거, 프라이빗 서브넷은 RDS 전용 | 월 약 $14 절감 |
+| NAT 제거 | 프라이빗 서브넷에 인터넷이 필요한 워크로드가 없음, 월 약 $14 절감 |
 | CI 자격증명은 OIDC | 실행마다 임시 키, main 브랜치로 신뢰 조건 제한 |
 | K3s 노드 1대 | 비용. 노드 장애 시 전체 중단은 알고 감수 |
-| 저장소 분리: Redis / RDS | 재생성 가능한 분석 결과는 캐시, 재생성 불가한 투표·댓글만 영속 |
+| 저장소 분리: Redis / DynamoDB | 재생성 가능한 분석 결과는 캐시, 재생성 불가한 투표·댓글만 영속 |
+| 투표·댓글은 RDS 대신 DynamoDB | 접근 패턴이 "종목+TF 조회"뿐이라 JOIN 불필요, 월 비용의 약 절반이던 RDS 제거, 비밀번호 대신 IAM Role |
 | 관측 스택을 클러스터 밖 노드로 분리 | 앱 장애·메모리 압박 때 관측까지 같이 죽는 것 방지 |
 | GitOps (deploy 브랜치 + Argo CD) | 클러스터 상태의 원본을 git으로 고정, selfHeal로 드리프트 복구 |
 | scanner·web이 이미지 1개 공유 | 두 워크로드 버전이 항상 일치, ECR 레포 1개 |
@@ -276,8 +275,8 @@ PR → CI 5잡 → main merge → build-push (arm64 네이티브 러너)
 
 | 항목 | 내용 |
 |---|---|
-| 월 비용 | 2026-12 예상 월 약 $40 (크레딧 적용 전) |
-| 구성 | 그중 약 절반이 RDS |
+| 월 비용 | 2026-12 예상 월 약 $40 (크레딧 적용 전, RDS 제거 전 기준) |
+| RDS 제거 | 위 금액의 약 절반이던 RDS를 DynamoDB(무료 한도 내)로 대체 (2026-12-22) |
 | 절감 | NAT Gateway 미사용 (월 약 $14) |
 
 ---
@@ -286,7 +285,6 @@ PR → CI 5잡 → main merge → build-push (arm64 네이티브 러너)
 
 | 항목 | 내용 |
 |---|---|
-| 데이터 | 투표·댓글 RDS → DynamoDB 전환 (프로비저닝 모드, 무료 한도 내) |
 | 관측 | Grafana 알림 규칙 프로비저닝(코드화) |
 | 접근 | 노드 접근 Tailscale 전환 |
 | 보안 | CI에 Trivy 이미지 스캔 |
@@ -308,7 +306,7 @@ infrapilot/
 ├─ tests/                 # pytest (골든·API·스캐너)
 ├─ research/              # 연구 자산 (배포 안 함): pine, backtest
 ├─ infra/                 # Terraform
-│  ├─ modules/            # vpc, security, rds, ecr, compute, monitoring, cicd, dns, edge ...
+│  ├─ modules/            # vpc, security, dynamodb, ecr, compute, monitoring, cicd, dns, edge ...
 │  └─ ansible/            # 노드 설정 롤 6개
 ├─ k3s/                   # 앱 매니페스트 (Kustomize)
 ├─ argocd/                # Argo CD 설정, Application
@@ -316,5 +314,5 @@ infrapilot/
 ├─ docs/                  # RUNBOOK, 이미지
 ├─ .github/workflows/     # CI/CD
 ├─ Dockerfile.web         # web·scanner 공용 이미지
-└─ docker-compose.yaml    # 로컬 개발용 Redis·PostgreSQL
+└─ docker-compose.yaml    # 로컬 개발용 Redis·DynamoDB
 ```
