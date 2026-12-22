@@ -1,4 +1,4 @@
-# InfraPilot 웹(FastAPI) — 랭킹(Redis) + 투표/댓글(RDS) 서빙.
+# InfraPilot 웹(FastAPI) — 랭킹(Redis) + 투표/댓글(DynamoDB) 서빙.
 #
 # image의 __IMAGE__ 는 CD가 커밋 SHA 태그 ECR 이미지로 치환해서 apply 한다.
 # (수동 적용: `make k8s-apply IMAGE=<ecr_url>:<tag>` — 매니페스트 파일이 곧 클러스터 상태의 원본)
@@ -46,20 +46,12 @@ spec:
         env:
         - name: REDIS_HOST
           value: "redis"
-        # 투표/댓글(RDS) 접속 정보. 시크릿은 이미지에 안 굽고 K8s Secret에서 주입(CLAUDE.md §5.5).
-        # db-secret 생성 방법은 docs/RUNBOOK.md 참고.
-        - name: DB_HOST
-          valueFrom:
-            secretKeyRef: {name: db-secret, key: host}
-        - name: DB_NAME
-          valueFrom:
-            secretKeyRef: {name: db-secret, key: name}
-        - name: DB_USER
-          valueFrom:
-            secretKeyRef: {name: db-secret, key: user}
-        - name: DB_PASSWORD
-          valueFrom:
-            secretKeyRef: {name: db-secret, key: password}
+        # 투표/댓글(DynamoDB). 접속 비밀번호 없음 — 노드 IAM Role의 임시 자격증명을 boto3가 자동 사용.
+        - name: DYNAMODB_TABLE
+          value: "infrapilot-social"
+        - name: AWS_REGION
+          value: "ap-northeast-2"
+        # IP 해시용 salt. 값이 바뀌면 같은 사람이 다시 투표할 수 있으니 유지할 것.
         - name: VOTE_SALT
           valueFrom:
             secretKeyRef: {name: db-secret, key: vote-salt}

@@ -11,3 +11,8 @@ variable "subnet_id" {
 variable "sg_id" {
   type = string
 }
+
+variable "social_table_arn" {
+  type        = string
+  description = "투표·댓글 DynamoDB 테이블 ARN (노드 Role 권한 범위)"
+}

@@ -52,3 +52,8 @@ output "name_servers" {
 output "cloudfront_domain_name" {
   value = module.edge.cloudfront_domain_name
 }
+
+output "social_table_name" {
+  value       = module.dynamodb.table_name
+  description = "투표·댓글 DynamoDB 테이블 이름 (k3s/web.yaml의 DYNAMODB_TABLE과 같아야 함)"
+}

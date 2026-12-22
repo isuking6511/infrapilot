@@ -2,19 +2,20 @@
 
 데이터 소스 두 개를 생명주기로 나눠 쓴다:
 - 랭킹·캔들 = Redis (scanner_job이 봉마감마다 덮어씀, 재생성 가능한 캐시)
-- 투표·댓글 = RDS (재생성 불가한 사용자 데이터)
+- 투표·댓글 = DynamoDB (재생성 불가한 사용자 데이터)
 웹 API는 거래소를 직접 호출하지 않는다 → 모든 사용자가 같은 확정봉 기준 결과를 본다(일관성).
 """
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
 from pathlib import Path
 
-import psycopg2
 import redis
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -23,6 +24,7 @@ from prometheus_client.core import GaugeMetricFamily
 from pydantic import BaseModel, Field, field_validator
 
 app = FastAPI(title="InfraPilot Dashboard")
+logger = logging.getLogger("uvicorn.error")
 
 # 프론트는 같은 오리진(FastAPI가 정적 HTML 직접 서빙)이라 CORS가 필요 없지만,
 # 로컬 프론트 개발 서버용으로만 화이트리스트를 둔다(와일드카드 * 금지).
@@ -162,14 +164,22 @@ async def metrics():
 
 
 # ── DB 장애 처리 ────────────────────────────────────────────────────────
-@app.exception_handler(psycopg2.OperationalError)
-async def _db_unavailable(request: Request, exc: psycopg2.OperationalError):
-    # RDS가 내려가도 랭킹(Redis)은 계속 보이게 — 투표/댓글 API만 503으로 격리. 내부 정보는 숨김.
+# DynamoDB가 안 되더라도 랭킹(Redis)은 계속 보이게 — 투표/댓글 API만 실패로 격리.
+# 원인은 서버 로그에만 남기고 응답에는 내부 정보(테이블·ARN)를 숨긴다.
+@app.exception_handler(BotoCoreError)
+async def _db_unavailable(request: Request, exc: BotoCoreError):
+    # 타임아웃·연결 실패·자격증명 없음 등 AWS 응답을 받지 못한 경우
+    logger.error("DynamoDB 연결 실패: %s", exc)
     return JSONResponse(status_code=503, content={"detail": "투표/댓글 저장소(DB)에 연결할 수 없음"})
 
 
-@app.exception_handler(psycopg2.Error)
-async def _db_error(request: Request, exc: psycopg2.Error):
+@app.exception_handler(ClientError)
+async def _db_error(request: Request, exc: ClientError):
+    # AWS가 오류로 응답한 경우. 용량 초과(스로틀링)와 AWS 쪽 5xx는 잠시 뒤 풀리므로 503, 권한 등은 500.
+    logger.error("DynamoDB 오류: %s", exc)
+    throttled = exc.response["Error"]["Code"] in ("ProvisionedThroughputExceededException", "ThrottlingException")
+    if throttled or exc.response["ResponseMetadata"]["HTTPStatusCode"] >= 500:
+        return JSONResponse(status_code=503, content={"detail": "투표/댓글이 잠시 몰려 처리하지 못함 — 잠시 후 다시 시도"})
     return JSONResponse(status_code=500, content={"detail": "DB 처리 중 오류"})
 
 
@@ -243,7 +253,9 @@ async def api_search(q: str = Query(..., min_length=1, max_length=20), limit: in
     return {"query": q, "count": len(found), "results": results}
 
 
-# ── 투표/댓글 (RDS 영속 — 분석 랭킹과 달리 재생성 불가한 사용자 데이터) ─────────────
+# ── 투표/댓글 (DynamoDB 영속 — 분석 랭킹과 달리 재생성 불가한 사용자 데이터) ─────────
+# 아래 4개 라우트는 일부러 async가 아닌 def: boto3는 동기 호출이라 async 안에서 부르면 응답을 기다리는 동안
+# 웹 전체(/health 포함)가 멈춘다. def로 두면 FastAPI가 별도 스레드에서 실행한다.
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{1,15}/[A-Z]{2,10}$")
 
 
@@ -324,7 +336,7 @@ class CommentIn(BaseModel):
 
 
 @app.post("/api/vote")
-async def api_vote(body: VoteIn, request: Request):
+def api_vote(body: VoteIn, request: Request):
     from infrapilot.db import repository   # lazy: DB 드라이버 문제가 있어도 랭킹 화면은 기동
 
     ip_hash = _anon_hash(_client_ip(request))
@@ -334,7 +346,7 @@ async def api_vote(body: VoteIn, request: Request):
 
 
 @app.get("/api/votes/{tf}/{symbol:path}")
-async def api_votes(tf: str, symbol: str):
+def api_votes(tf: str, symbol: str):
     from infrapilot.db import repository
 
     if tf not in TF_SET:
@@ -343,7 +355,7 @@ async def api_votes(tf: str, symbol: str):
 
 
 @app.post("/api/comment")
-async def api_comment(body: CommentIn, request: Request):
+def api_comment(body: CommentIn, request: Request):
     from infrapilot.db import repository
 
     ip_hash = _anon_hash(_client_ip(request))
@@ -353,7 +365,7 @@ async def api_comment(body: CommentIn, request: Request):
 
 
 @app.get("/api/comments/{tf}/{symbol:path}")
-async def api_comments(tf: str, symbol: str, limit: int = Query(50, ge=1, le=200)):
+def api_comments(tf: str, symbol: str, limit: int = Query(50, ge=1, le=200)):
     from infrapilot.db import repository
 
     if tf not in TF_SET:
