@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import redis
@@ -23,8 +24,23 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, H
 from prometheus_client.core import GaugeMetricFamily
 from pydantic import BaseModel, Field, field_validator
 
-app = FastAPI(title="InfraPilot Dashboard")
 logger = logging.getLogger("uvicorn.error")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """boto3 로딩을 첫 사용자 요청이 아니라 기동 시점에 끝낸다(배포 직후 첫 조회가 6.6초 걸렸음).
+    끝나야 readiness가 통과하므로 그동안은 이전 Pod가 트래픽을 받는다.
+    실패해도 기동은 계속한다 — 투표/댓글 문제로 랭킹까지 못 뜨면 안 되기 때문(장애 격리)."""
+    try:
+        from infrapilot.db import repository
+        repository.warm_up()
+    except Exception:
+        logger.exception("DynamoDB 클라이언트 준비 실패 — 투표/댓글만 영향")
+    yield
+
+
+app = FastAPI(title="InfraPilot Dashboard", lifespan=_lifespan)
 
 # 프론트는 같은 오리진(FastAPI가 정적 HTML 직접 서빙)이라 CORS가 필요 없지만,
 # 로컬 프론트 개발 서버용으로만 화이트리스트를 둔다(와일드카드 * 금지).
