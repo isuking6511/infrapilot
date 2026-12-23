@@ -44,6 +44,11 @@ def _db():
     return _client
 
 
+def warm_up() -> None:
+    """웹 기동 시 클라이언트를 미리 만든다. 조회는 하지 않으므로 DynamoDB 장애가 기동을 막지 않는다."""
+    _db()
+
+
 def _table() -> str:
     return os.environ.get("DYNAMODB_TABLE", "infrapilot-social")
 

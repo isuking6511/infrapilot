@@ -170,6 +170,23 @@ def test_social_routes_run_in_threadpool():
         assert not inspect.iscoroutinefunction(fn)
 
 
+def test_db_client_ready_before_first_request(fake_redis, monkeypatch):
+    calls = []
+    monkeypatch.setattr(repository, "warm_up", lambda: calls.append(1))
+    with TestClient(main.app) as c:   # with: 기동(lifespan) 코드까지 실행
+        assert calls == [1]
+        assert c.get("/health").status_code == 200
+
+
+def test_warm_up_failure_does_not_block_startup(fake_redis, monkeypatch):
+    def boom():
+        raise RuntimeError("no credentials")
+    monkeypatch.setattr(repository, "warm_up", boom)
+    _seed(fake_redis)
+    with TestClient(main.app) as c:
+        assert c.get("/api/rankings/1h").status_code == 200
+
+
 def test_metrics(client):
     client.get("/api/rankings/1h")
     client.get("/api/chart/1h/BTC/KRW")
