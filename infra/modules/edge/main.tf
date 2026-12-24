@@ -1,5 +1,5 @@
 resource "aws_acm_certificate" "this" {
-  region            = "us-east-1" 
+  region            = "us-east-1"
   domain_name       = var.domain_name
   validation_method = "DNS"
 
