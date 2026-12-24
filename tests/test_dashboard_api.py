@@ -187,6 +187,15 @@ def test_warm_up_failure_does_not_block_startup(fake_redis, monkeypatch):
         assert c.get("/api/rankings/1h").status_code == 200
 
 
+def test_cdn_cache_header_only_on_shared_success_responses(client):
+    for url in ("/", "/api/rankings/1h", "/api/chart/1h/BTC/KRW"):
+        assert client.get(url).headers["cache-control"] == main.CACHE
+    # 투표/댓글이 캐시되면 방금 누른 표가 안 보이고, 오류가 캐시되면 복구 후에도 오류가 보인다
+    for url in ("/api/votes/1h/BTC/KRW", "/api/comments/1h/BTC/KRW", "/health",
+                "/api/rankings/5m", "/api/chart/1h/NOPE/KRW"):
+        assert "cache-control" not in client.get(url).headers
+
+
 def test_metrics(client):
     client.get("/api/rankings/1h")
     client.get("/api/chart/1h/BTC/KRW")

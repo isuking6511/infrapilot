@@ -202,11 +202,15 @@ async def _db_error(request: Request, exc: ClientError):
 # ── 페이지 ──────────────────────────────────────────────────────────────
 STATIC_DIR = Path(__file__).parent / "static"
 
+# CDN 캐시: 30초는 저장본 사용, 이후 10분까지는 저장본을 먼저 주고 뒤에서 갱신.
+# 모두에게 같은 응답(첫 화면·랭킹·차트)에만 붙인다. 투표/댓글은 바로 반영돼야 해서 붙이지 않는다.
+CACHE = "public, max-age=30, stale-while-revalidate=600"
+
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
     """스캐너 대시보드(정적 HTML, /api/* 소비). FastAPI가 직접 서빙 → 별도 웹서버 불필요."""
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": CACHE})
 
 
 # ── 웹 API: 랭킹 (Redis) ────────────────────────────────────────────────
@@ -217,7 +221,7 @@ async def api_exchanges():
 
 
 @app.get("/api/rankings/{tf}")
-async def api_rankings(tf: str, limit: int = Query(5, ge=1, le=60)):
+async def api_rankings(response: Response, tf: str, limit: int = Query(5, ge=1, le=60)):
     """해당 TF 랭킹 상위 limit개. as_of_ts(확정봉 기준) 포함."""
     if tf not in TF_SET:
         raise HTTPException(status_code=404, detail=f"지원 TF: {TIMEFRAMES}")
@@ -225,6 +229,7 @@ async def api_rankings(tf: str, limit: int = Query(5, ge=1, le=60)):
     t = d["timeframes"].get(tf)
     if not t:
         raise HTTPException(status_code=404, detail="해당 TF 데이터 없음")
+    response.headers["Cache-Control"] = CACHE   # 정상 응답에만 (위의 404·503에는 안 붙음)
     return {
         "exchange": d["exchange"], "quote": d["quote"], "tf": tf,
         "as_of_ts": t["as_of_ts"], "generated_at": d["generated_at"],
@@ -234,7 +239,7 @@ async def api_rankings(tf: str, limit: int = Query(5, ge=1, le=60)):
 
 
 @app.get("/api/chart/{tf}/{symbol:path}")
-async def api_chart(tf: str, symbol: str):
+async def api_chart(response: Response, tf: str, symbol: str):
     """캔들 + setup(진입·손절·목표 3선 재료). 심볼에 '/'가 있어 tf를 앞에 둔다(/api/chart/4h/BTC/KRW).
     candles 없으면(상위 N 밖) chart_status='pending' — 거래소 직접 호출은 하지 않음(일관성)."""
     if tf not in TF_SET:
@@ -245,6 +250,7 @@ async def api_chart(tf: str, symbol: str):
     if entry is None:
         raise HTTPException(status_code=404, detail="종목 없음")
     candles = d.get("candles", {}).get(symbol, {}).get(tf)
+    response.headers["Cache-Control"] = CACHE
     return {
         "symbol": symbol, "tf": tf, "as_of_ts": t.get("as_of_ts"),
         "close": entry["close"], "setup": entry["setup"],
@@ -397,3 +403,4 @@ async def health():
     Redis가 잠깐 죽었다고 웹 Pod까지 재시작/트래픽 차단되면 장애가 번지기 때문(장애 격리).
     의존성 상태는 /metrics의 infrapilot_redis_up 으로 본다."""
     return {"status": "ok"}
+
